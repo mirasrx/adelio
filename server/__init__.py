@@ -41,9 +41,28 @@ def create_app(data_dir=None, start_backups=True):
     app.json.ensure_ascii = False
 
     dbmod.init_db(app.config["DATABASE"])
-    if start_backups:
+    # thread — фоновый поток (обычный запуск); request — снимок по ходу запросов раз в 6 часов
+    # (хостинги вроде PythonAnywhere не запускают фоновые потоки в веб-приложениях)
+    backup_mode = os.environ.get("ADELIO_BACKUPS", "thread")
+    if start_backups and backup_mode == "thread":
         dbmod.start_backup_thread(app.config["DATABASE"], app.config["BACKUP_DIR"])
     app.teardown_appcontext(dbmod.close_db)
+
+    if start_backups and backup_mode == "request":
+        import threading
+        import time
+        lock = threading.Lock()
+        state = {"next": dbmod.last_snapshot_time(app.config["BACKUP_DIR"]) + 6 * 3600}
+
+        @app.teardown_request
+        def periodic_backup(_exc):
+            if time.time() < state["next"] or not lock.acquire(blocking=False):
+                return
+            try:
+                state["next"] = time.time() + 6 * 3600
+                dbmod.maintenance(app.config["DATABASE"], app.config["BACKUP_DIR"])
+            finally:
+                lock.release()
 
     from .auth import bp as auth_bp
     from .subjects import bp as subjects_bp

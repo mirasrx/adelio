@@ -208,18 +208,32 @@ def snapshot(path, backup_dir, keep=10):
     return target
 
 
+def maintenance(path, backup_dir):
+    """Очистка неиспользуемых картинок и снимок базы."""
+    try:
+        from .images import cleanup_orphans
+        cleanup_orphans(path)
+    except Exception as exc:  # pragma: no cover
+        print("[images] ошибка очистки:", exc)
+    try:
+        snapshot(path, backup_dir)
+    except Exception as exc:  # pragma: no cover
+        print("[backup] ошибка:", exc)
+
+
+def last_snapshot_time(backup_dir):
+    try:
+        times = [os.path.getmtime(os.path.join(backup_dir, f)) for f in os.listdir(backup_dir)
+                 if f.startswith("examprep-") and f.endswith(".db")]
+    except OSError:
+        return 0
+    return max(times, default=0)
+
+
 def start_backup_thread(path, backup_dir, interval_hours=6):
     def loop():
         while True:
-            try:
-                from .images import cleanup_orphans
-                cleanup_orphans(path)
-            except Exception as exc:  # pragma: no cover
-                print("[images] ошибка очистки:", exc)
-            try:
-                snapshot(path, backup_dir)
-            except Exception as exc:  # pragma: no cover
-                print("[backup] ошибка:", exc)
+            maintenance(path, backup_dir)
             time.sleep(interval_hours * 3600)
 
     t = threading.Thread(target=loop, daemon=True, name="db-backup")

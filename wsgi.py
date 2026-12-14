@@ -10,6 +10,7 @@ import os
 os.environ.setdefault("ADELIO_HTTPS", "1")          # cookie входа передаётся только по HTTPS
 os.environ.setdefault("ADELIO_JOURNAL", "DELETE")   # журнал SQLite, надёжный на сетевом диске хостинга
 os.environ.setdefault("ADELIO_SINGLE_USER", "1")    # после первого аккаунта регистрация закрывается
+os.environ.setdefault("ADELIO_BACKUPS", "request")  # фоновые потоки на хостинге не работают — снимки по ходу запросов
 
 from werkzeug.middleware.proxy_fix import ProxyFix  # noqa: E402
 
