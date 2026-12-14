@@ -1,0 +1,113 @@
+// Настройки профиля, параметры тестов, резервное копирование
+import { api } from '../api.js';
+import { state, refreshBadges } from '../app.js';
+import { esc, setBusy, toast, toastError, pl } from '../ui.js';
+
+export async function render({ el }) {
+  const u = state.user;
+  const s = u.settings;
+  const { subjects } = await api.get('/api/subjects');
+  el.innerHTML = `
+    <div class="page-head"><div><h1>Настройки</h1><p>Профиль, параметры тестирования и резервное копирование базы вопросов.</p></div></div>
+    <div class="grid cols-2">
+      <div class="card stack">
+        <h3>👤 Профиль</h3>
+        <div class="field"><label>Имя</label><input class="input" id="name" value="${esc(u.name)}" maxlength="80"></div>
+        <div class="field"><label>E-mail</label><input class="input" value="${esc(u.email)}" disabled></div>
+        <h3 class="mt">⚙️ Параметры тестирования по умолчанию</h3>
+        <div class="grid cols-2">
+          <div class="field"><label>Вопросов в экзамене</label><input class="input" type="number" min="1" max="1000" id="exam_count" value="${s.exam_count}"></div>
+          <div class="field"><label>Время экзамена (мин)</label><input class="input" type="number" min="1" max="600" id="exam_minutes" value="${s.exam_minutes}"></div>
+        </div>
+        <div class="field"><label>Убирать вопрос из «Работы над ошибками» после N верных ответов подряд</label>
+          <input class="input" type="number" min="1" max="10" id="mistakes_required_streak" value="${s.mistakes_required_streak}" style="max-width:120px"></div>
+        <label class="switch"><input type="checkbox" id="shuffle_options" ${s.shuffle_options ? 'checked' : ''}><span class="track"></span>Перемешивать варианты ответов в экзамене</label>
+        <label class="switch"><input type="checkbox" id="funny_comments" ${s.funny_comments !== false ? 'checked' : ''}><span class="track"></span>Смешные комментарии во время тестов 😜</label>
+        <div><button class="btn primary" id="saveProfile">Сохранить</button></div>
+      </div>
+      <div class="stack lg">
+        <div class="card stack">
+          <h3>💾 Резервное копирование</h3>
+          <p class="small muted">Полная копия (JSON) включает предметы, вопросы, избранное, закладки, заметки и статистику — из неё можно восстановить всё. Таблицы Excel/CSV удобны для редактирования и повторного импорта.</p>
+          <div class="field"><label>Что экспортировать</label>
+            <select class="select" id="expSubj"><option value="">Все предметы</option>${subjects.map((x) => `<option value="${x.id}">${esc(x.name)} (${x.question_count})</option>`).join('')}</select></div>
+          <div class="row wrap">
+            <button class="btn primary" data-exp="json">⬇️ Полная копия (JSON)</button>
+            <button class="btn" data-exp="xlsx">⬇️ Excel</button>
+            <button class="btn" data-exp="csv">⬇️ CSV</button>
+          </div>
+          <hr style="border:none;border-top:1px solid var(--border);width:100%">
+          <div class="field"><label>Восстановить из резервной копии (.json)</label>
+            <input type="file" id="restoreFile" accept=".json,application/json" class="input"></div>
+          <p class="small muted">Восстановление добавляет недостающие вопросы — существующие не перезаписываются и не дублируются.</p>
+          <div><button class="btn" id="restore">♻️ Восстановить</button></div>
+          <div id="restoreRes"></div>
+        </div>
+        <div class="card stack">
+          <h3>🔒 Смена пароля</h3>
+          <div class="field"><label>Текущий пароль</label><input class="input" type="password" id="pwCur" autocomplete="current-password"></div>
+          <div class="field"><label>Новый пароль</label><input class="input" type="password" id="pwNew" autocomplete="new-password" placeholder="не менее 6 символов"></div>
+          <div><button class="btn" id="savePw">Изменить пароль</button></div>
+        </div>
+        <div class="card small muted">🛡️ Данные хранятся в базе SQLite на сервере (журналирование WAL), сервер автоматически делает снимки базы каждые 6 часов и при запуске (последние 10 копий в папке <code>data/backups</code>).</div>
+      </div>
+    </div>`;
+
+  const $ = (q) => el.querySelector(q);
+  $('#saveProfile').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    setBusy(btn, true);
+    try {
+      const r = await api.put('/api/auth/profile', {
+        name: $('#name').value.trim(),
+        settings: {
+          exam_count: +$('#exam_count').value,
+          exam_minutes: +$('#exam_minutes').value,
+          mistakes_required_streak: +$('#mistakes_required_streak').value,
+          shuffle_options: $('#shuffle_options').checked,
+          funny_comments: $('#funny_comments').checked,
+        },
+      });
+      state.user = r.user;
+      document.querySelector('.sidebar-user .who b').textContent = r.user.name;
+      toast('Настройки сохранены', 'success');
+    } catch (err) { toastError(err); }
+    setBusy(btn, false);
+  });
+  el.querySelectorAll('[data-exp]').forEach((b) => b.addEventListener('click', () => {
+    const sid = $('#expSubj').value;
+    const a = document.createElement('a');
+    a.href = `/api/backup/export?format=${b.dataset.exp}${sid ? `&subject_id=${sid}` : ''}`;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }));
+  $('#restore').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const f = $('#restoreFile').files[0];
+    if (!f) return toast('Выберите файл резервной копии', 'warn');
+    const fd = new FormData();
+    fd.append('file', f);
+    setBusy(btn, true, 'Восстанавливаю…');
+    try {
+      const r = await api.upload('/api/backup/restore', fd);
+      $('#restoreRes').innerHTML = `<div class="chip green" style="white-space:normal">✓ Добавлено: ${pl(r.added, 'вопрос', 'вопроса', 'вопросов')}; уже было: ${r.skipped}${r.invalid ? `; с ошибками: ${r.invalid}` : ''}</div>`;
+      refreshBadges();
+    } catch (err) {
+      $('#restoreRes').innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+    }
+    setBusy(btn, false);
+  });
+  $('#savePw').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    setBusy(btn, true);
+    try {
+      await api.put('/api/auth/password', { current: $('#pwCur').value, new: $('#pwNew').value });
+      $('#pwCur').value = '';
+      $('#pwNew').value = '';
+      toast('Пароль изменён. Другие сессии завершены.', 'success');
+    } catch (err) { toastError(err); }
+    setBusy(btn, false);
+  });
+}
