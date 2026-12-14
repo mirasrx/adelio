@@ -1,0 +1,7 @@
+Flask>=3.0
+openpyxl>=3.1
+pypdf>=4.0
+waitress>=3.0
+# только для генерации PDF-шаблона (scripts/make_samples.py):
+reportlab>=4.0
+Pillow>=10.0
