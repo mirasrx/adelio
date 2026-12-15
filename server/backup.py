@@ -9,10 +9,11 @@ from urllib.parse import quote
 
 from flask import Blueprint, Response, g, jsonify, request
 
-from .auth import ApiError, login_required
+from .auth import ApiError, admin_required, login_required
 from .db import get_db, jloads, now_iso, transaction
 from .images import ImageError, store_image
-from .qutil import clean_question, get_or_create_subject, inline_ids, insert_question, replace_inline
+from .qutil import (MARK_COLS, MARK_JOIN, STATS_JOIN, clean_question, get_or_create_subject, inline_ids,
+                    insert_question, replace_inline)
 
 bp = Blueprint("backup", __name__, url_prefix="/api/backup")
 LAT = "ABCDEFGHIJKL"
@@ -26,12 +27,13 @@ def _download(data, filename, mimetype):
 
 
 def _questions(db, subject_id=None):
-    sql = """SELECT q.*, s.name AS subject_name, st.times_answered, st.times_correct, st.times_wrong,
-                    st.streak, st.in_mistakes, st.last_correct, st.last_answered_at
+    # тесты — общие (администратора), статистика и отметки — того, кто скачивает копию
+    sql = f"""SELECT q.*, s.name AS subject_name, st.times_answered, st.times_correct, st.times_wrong,
+                    st.streak, st.in_mistakes, st.last_correct, st.last_answered_at, {MARK_COLS}
                FROM questions q JOIN subjects s ON s.id = q.subject_id
-               LEFT JOIN question_stats st ON st.question_id = q.id
+               {STATS_JOIN} {MARK_JOIN}
               WHERE q.user_id = ?"""
-    params = [g.uid]
+    params = [g.lib]
     if subject_id:
         sql += " AND q.subject_id = ?"
         params.append(int(subject_id))
@@ -49,7 +51,7 @@ def export():
     if fmt == "json":
         subjects = [dict(id=r["id"], name=r["name"], description=r["description"], color=r["color"])
                     for r in db.execute("SELECT * FROM subjects WHERE user_id = ?" + (" AND id = ?" if sid else ""),
-                                        [g.uid] + ([int(sid)] if sid else []))]
+                                        [g.lib] + ([int(sid)] if sid else []))]
         used = set()
         for r in rows:
             used.update(i for i in jloads(r["images"], []) if i)
@@ -58,7 +60,7 @@ def export():
         images = {}
         if used:
             marks = ",".join("?" * len(used))
-            for im in db.execute(f"SELECT id, mime, data FROM images WHERE user_id = ? AND id IN ({marks})", [g.uid] + list(used)):
+            for im in db.execute(f"SELECT id, mime, data FROM images WHERE user_id = ? AND id IN ({marks})", [g.lib] + list(used)):
                 images[str(im["id"])] = {"mime": im["mime"], "data": base64.b64encode(im["data"]).decode("ascii")}
         payload = {
             "format": BACKUP_FORMAT,
@@ -75,9 +77,9 @@ def export():
                     "options": jloads(r["options"], []),
                     "correct": jloads(r["correct"], []),
                     "explanation": r["explanation"],
-                    "is_favorite": bool(r["is_favorite"]),
-                    "is_bookmarked": bool(r["is_bookmarked"]),
-                    "note": r["note"],
+                    "is_favorite": bool(r["mk_favorite"]),
+                    "is_bookmarked": bool(r["mk_bookmarked"]),
+                    "note": r["mk_note"],
                     "stats": {
                         "times_answered": r["times_answered"] or 0,
                         "times_correct": r["times_correct"] or 0,
@@ -143,7 +145,7 @@ def export():
             blobs = {}
             ids = list({p[2] for p in pictures})
             marks = ",".join("?" * len(ids))
-            for im in db.execute(f"SELECT id, data FROM images WHERE user_id = ? AND id IN ({marks})", [g.uid] + ids):
+            for im in db.execute(f"SELECT id, data FROM images WHERE user_id = ? AND id IN ({marks})", [g.lib] + ids):
                 blobs[im["id"]] = im["data"]
             row_h = {}
             for row_n, col_n, iid in pictures:
@@ -167,7 +169,7 @@ def export():
 
 
 @bp.post("/restore")
-@login_required
+@admin_required
 def restore():
     """Восстановление из JSON-резервной копии Adelio (слияние, без дублей)."""
     f = request.files.get("file")
@@ -186,7 +188,7 @@ def restore():
         for s in payload.get("subjects") or []:
             name = str(s.get("name") or "").strip()
             if name:
-                sid = get_or_create_subject(db, g.uid, name)
+                sid = get_or_create_subject(db, g.lib, name)
                 color = s.get("color")
                 if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
                     colors[sid] = color
@@ -196,7 +198,7 @@ def restore():
         id_map = {}
         for old_id, im in (payload.get("images") or {}).items():
             try:
-                id_map[str(old_id)] = store_image(db, g.uid, base64.b64decode(im.get("data") or ""))
+                id_map[str(old_id)] = store_image(db, g.lib, base64.b64decode(im.get("data") or ""))
             except (ImageError, ValueError, TypeError, AttributeError):
                 continue
         remap = lambda v: id_map.get(str(v)) if v else None  # noqa: E731
@@ -213,12 +215,12 @@ def restore():
             q["explanation"] = fix(q.get("explanation"))
             q["options"] = [fix(o) for o in q.get("options") or []]
             try:
-                cq = clean_question(q, db=db, uid=g.uid)
+                cq = clean_question(q, db=db, uid=g.lib)
             except ApiError:
                 invalid += 1
                 continue
-            sid = get_or_create_subject(db, g.uid, q.get("subject") or "Без предмета")
-            qid = insert_question(db, g.uid, sid, cq, q)
+            sid = get_or_create_subject(db, g.lib, q.get("subject") or "Без предмета")
+            qid = insert_question(db, g.lib, sid, cq, q, marks_uid=g.uid)
             if qid is None:
                 skipped += 1
                 continue

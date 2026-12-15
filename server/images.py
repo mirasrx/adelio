@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, Response, g, jsonify, request
 
-from .auth import ApiError, login_required
+from .auth import ApiError, editor_required, login_required
 from .db import connect, get_db, jloads, now_iso
 
 bp = Blueprint("images", __name__, url_prefix="/api/images")
@@ -230,13 +230,13 @@ def cleanup_orphans(db_path, older_than_days=2):
 
 
 @bp.post("")
-@login_required
+@editor_required
 def upload():
     f = request.files.get("file")
     if not f:
         raise ApiError("Выберите изображение.")
     try:
-        iid = store_image(get_db(), g.uid, f.read())
+        iid = store_image(get_db(), g.lib, f.read())
     except ImageError as exc:
         raise ApiError(str(exc), 422)
     return jsonify(id=iid, url=f"/api/images/{iid}"), 201
@@ -245,7 +245,7 @@ def upload():
 @bp.get("/<int:iid>")
 @login_required
 def serve(iid):
-    row = get_db().execute("SELECT mime, data, sha1 FROM images WHERE id = ? AND user_id = ?", (iid, g.uid)).fetchone()
+    row = get_db().execute("SELECT mime, data, sha1 FROM images WHERE id = ? AND user_id IN (?, ?)", (iid, g.uid, g.lib)).fetchone()
     if not row:
         return jsonify(error="Изображение не найдено."), 404
     if request.headers.get("If-None-Match") == f'"{row["sha1"]}"':

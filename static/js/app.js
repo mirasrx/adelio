@@ -35,7 +35,7 @@ const NAV = [
   { href: '#/', key: '', icon: '🏠', text: 'Главная' },
   { href: '#/subjects', key: 'subjects', icon: '📚', text: 'Предметы' },
   { href: '#/questions', key: 'questions', icon: '🗂️', text: 'Банк вопросов' },
-  { href: '#/import', key: 'import', icon: '📥', text: 'Загрузка вопросов' },
+  { href: '#/import', key: 'import', icon: '📥', text: 'Загрузка вопросов', admin: true },
   { label: 'Подготовка' },
   { href: '#/test', key: 'test', icon: '✍️', text: 'Тестирование' },
   { href: '#/test?mode=mistakes', key: 'mistakes', icon: '🔁', text: 'Работа над ошибками', badge: true },
@@ -79,13 +79,13 @@ function layout() {
       <aside class="sidebar" id="sidebar">
         <div class="brand"><div class="brand-logo">✓</div><div>Adelio<small>подготовка к экзаменам</small></div></div>
         <nav class="nav" id="nav">
-          ${NAV.map((n) => n.label
+          ${NAV.filter((n) => !n.admin || u.can_edit).map((n) => n.label
             ? `<div class="nav-label">${esc(n.label)}</div>`
             : `<a href="${n.href}" data-key="${n.key}"><span class="ico">${n.icon}</span>${esc(n.text)}${n.badge ? '<span class="count hidden" data-badge></span>' : ''}</a>`).join('')}
         </nav>
         <div class="sidebar-user">
           <div class="avatar">${esc(initials)}</div>
-          <div class="who"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div>
+          <div class="who"><b>${esc(u.name)}${u.is_admin ? ' <span class="chip" style="font-size:10px;padding:1px 6px">админ</span>' : (u.can_edit ? ' <span class="chip" style="font-size:10px;padding:1px 6px">редактор</span>' : '')}</b><span>${esc(u.email)}</span></div>
           <button class="icon-btn" id="logout" title="Выйти" aria-label="Выйти">⎋</button>
         </div>
       </aside>
@@ -116,7 +116,8 @@ async function route() {
   if (typeof cleanup === 'function') { try { cleanup(); } catch { /* */ } }
   cleanup = null;
   const { name, params, query } = parseHash();
-  const view = ROUTES[name] || dashboard;
+  const view = (name === 'import' && !state.user.can_edit) ? null : (ROUTES[name] || dashboard);
+  if (!view) { location.hash = '#/questions'; return; }
   const navKey = name === 'test' && query.mode === 'mistakes' ? 'mistakes' : (name === 'run' ? 'test' : name === 'result' ? 'history' : name);
   document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.key === (ROUTES[name] ? navKey : '')));
   const el = $('#view');
@@ -136,7 +137,11 @@ async function route() {
 }
 
 // ---------------------------------------------------------------- авторизация
-function renderAuth(mode = 'login') {
+async function renderAuth(mode = 'login') {
+  let inviteRequired = true;
+  if (mode === 'register') {
+    try { inviteRequired = (await api.get('/api/auth/signup-info')).invite_required; } catch { /* покажем поле кода */ }
+  }
   if (typeof cleanup === 'function') { try { cleanup(); } catch { /* */ } cleanup = null; }
   $('#root').innerHTML = `
   <div class="auth">
@@ -152,7 +157,7 @@ function renderAuth(mode = 'login') {
           <div><span>📈</span>Аналитика прогресса и слабых мест</div>
         </div>
       </div>
-      <p style="opacity:.7;font-size:13px;position:relative;z-index:1">Ваши тесты доступны только вам.</p>
+      <p style="opacity:.7;font-size:13px;position:relative;z-index:1">Вход только для приглашённых. Результаты у каждого свои.</p>
     </section>
     <section class="auth-form">
       <div class="box">
@@ -162,6 +167,8 @@ function renderAuth(mode = 'login') {
           ${mode === 'register' ? '<div class="field"><label for="name">Имя</label><input class="input" id="name" autocomplete="name" required maxlength="80" placeholder="Как к вам обращаться"></div>' : ''}
           <div class="field"><label for="email">E-mail</label><input class="input" id="email" type="email" autocomplete="email" required placeholder="you@example.com"></div>
           <div class="field"><label for="password">Пароль</label><input class="input" id="password" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required minlength="6" placeholder="${mode === 'login' ? '••••••' : 'Не менее 6 символов'}"></div>
+          ${mode === 'register' && inviteRequired ? '<div class="field"><label for="invite">Код приглашения</label><input class="input" id="invite" autocomplete="off" required maxlength="20" placeholder="Например: K7QM-4XPA" style="text-transform:uppercase;letter-spacing:.08em"><span class="small muted">Код выдаёт администратор сайта</span></div>' : ''}
+          ${mode === 'register' && !inviteRequired ? '<p class="small muted">Вы первый пользователь — станете администратором: будете загружать тесты и приглашать учеников.</p>' : ''}
           <div class="form-error hidden" id="authErr"></div>
           <button class="btn primary lg block" type="submit">${mode === 'login' ? 'Войти' : 'Зарегистрироваться'}</button>
         </form>
@@ -179,6 +186,7 @@ function renderAuth(mode = 'login') {
     err.classList.add('hidden');
     const data = { email: $('#email').value.trim(), password: $('#password').value };
     if (mode === 'register') data.name = $('#name').value.trim();
+    if (mode === 'register' && $('#invite')) data.invite = $('#invite').value.trim();
     setBusy(btn, true);
     try {
       const r = await api.post(`/api/auth/${mode}`, data, { silent401: true });

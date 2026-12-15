@@ -17,11 +17,13 @@ def _totals(db, uid):
                   SUM(CASE WHEN st.times_answered > 0 THEN 1 ELSE 0 END) AS answered,
                   SUM(CASE WHEN st.last_correct = 1 THEN 1 ELSE 0 END) AS mastered,
                   SUM(CASE WHEN st.in_mistakes = 1 THEN 1 ELSE 0 END) AS mistakes,
-                  SUM(q.is_favorite) AS favorites,
-                  SUM(q.is_bookmarked) AS bookmarks
-             FROM questions q LEFT JOIN question_stats st ON st.question_id = q.id
+                  SUM(COALESCE(mk.is_favorite, 0)) AS favorites,
+                  SUM(COALESCE(mk.is_bookmarked, 0)) AS bookmarks
+             FROM questions q
+             LEFT JOIN question_stats st ON st.question_id = q.id AND st.user_id = ?
+             LEFT JOIN marks mk ON mk.question_id = q.id AND mk.user_id = ?
             WHERE q.user_id = ?""",
-        (uid,),
+        (uid, uid, g.lib),
     ).fetchone()
     a = db.execute(
         """SELECT COUNT(*) AS tests, AVG(score) AS avg_score, SUM(elapsed_sec) AS time_spent
@@ -81,7 +83,7 @@ def overview():
         totals=totals,
         recent=[summary(r) for r in recent],
         unfinished=[summary(r) for r in unfinished],
-        subjects=subjects_with_stats(db, g.uid),
+        subjects=subjects_with_stats(db, g.lib),
     )
 
 
@@ -138,9 +140,9 @@ def analytics():
     subjects = []
     for r in db.execute(
         """SELECT s.id, s.name, s.color, COUNT(l.id) AS n, SUM(l.is_correct) AS ok
-             FROM subjects s LEFT JOIN answer_log l ON l.subject_id = s.id AND l.user_id = s.user_id
+             FROM subjects s LEFT JOIN answer_log l ON l.subject_id = s.id AND l.user_id = ?
             WHERE s.user_id = ? GROUP BY s.id ORDER BY s.name COLLATE NOCASE""",
-        (g.uid,),
+        (g.uid, g.lib),
     ):
         subjects.append({
             "id": r["id"], "name": r["name"], "color": r["color"], "answers": r["n"],

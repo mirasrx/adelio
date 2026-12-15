@@ -1,5 +1,4 @@
 """Авторизация: регистрация, вход, выход, смена пароля, настройки пользователя."""
-import os
 import re
 import time
 from collections import defaultdict, deque
@@ -8,10 +7,12 @@ from functools import wraps
 from flask import Blueprint, g, jsonify, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from .db import get_db, jdumps, jloads, now_iso
+from .db import get_db, jdumps, jloads, new_invite_code, now_iso
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
+ROLES = ("admin", "editor", "student")  # администратор / редактор тестов / ученик
+EDIT_ROLES = ("admin", "editor")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 DEFAULT_SETTINGS = {
     "exam_count": 30,
@@ -53,9 +54,47 @@ def login_required(fn):
             return jsonify(error="Сессия истекла. Войдите снова."), 401
         g.user = user
         g.uid = user["id"]
+        g.is_admin = user["role"] == "admin"
+        g.can_edit = user["role"] in EDIT_ROLES
+        g.lib = library_owner(get_db()) or g.uid  # чьи тесты видят все
         return fn(*args, **kwargs)
 
     return wrapper
+
+
+def library_owner(db):
+    row = db.execute("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").fetchone()
+    return row["id"] if row else None
+
+
+def require_admin():
+    """Управлять пользователями и восстанавливать копии может только администратор."""
+    if not g.get("is_admin"):
+        raise ApiError("Это действие доступно только администратору сайта.", 403)
+
+
+def require_editor():
+    """Изменять общий банк тестов могут администратор и редакторы."""
+    if not g.get("can_edit"):
+        raise ApiError("Изменять тесты могут только администратор и редакторы сайта.", 403)
+
+
+def admin_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        require_admin()
+        return fn(*args, **kwargs)
+
+    return login_required(wrapper)
+
+
+def editor_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        require_editor()
+        return fn(*args, **kwargs)
+
+    return login_required(wrapper)
 
 
 def user_settings(user=None):
@@ -70,6 +109,9 @@ def public_user(user):
         "id": user["id"],
         "email": user["email"],
         "name": user["name"],
+        "role": user["role"],
+        "is_admin": user["role"] == "admin",
+        "can_edit": user["role"] in EDIT_ROLES,
         "created_at": user["created_at"],
         "settings": user_settings(user),
     }
@@ -90,13 +132,38 @@ def _rate_limited(ip):
     return len(q) >= 10
 
 
+def invite_code(db):
+    row = db.execute("SELECT value FROM meta WHERE key = 'invite_code'").fetchone()
+    if row and row["value"]:
+        return row["value"]
+    code = new_invite_code()
+    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('invite_code', ?)", (code,))
+    return code
+
+
+def _norm_code(code):
+    return re.sub(r"[^A-Z0-9]", "", str(code or "").upper())
+
+
+@bp.get("/signup-info")
+def signup_info():
+    has_users = get_db().execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+    return jsonify(invite_required=has_users)
+
+
 @bp.post("/register")
 def register():
-    # На публичном хостинге (wsgi.py) регистрация закрывается после создания первого аккаунта
-    if os.environ.get("ADELIO_SINGLE_USER") == "1":
-        if get_db().execute("SELECT 1 FROM users LIMIT 1").fetchone():
-            raise ApiError("Регистрация закрыта: это личный сайт. Войдите в свой аккаунт.", 403)
+    """Первый аккаунт становится администратором; остальные регистрируются по коду-приглашению."""
+    db = get_db()
     data = body()
+    first = db.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
+    if not first:
+        ip = request.remote_addr or "?"
+        if _rate_limited(ip):
+            raise ApiError("Слишком много неудачных попыток. Подождите 10 минут.", 429)
+        if not _norm_code(data.get("invite")) or _norm_code(data.get("invite")) != _norm_code(invite_code(db)):
+            _fails[ip].append(time.time())
+            raise ApiError("Неверный код приглашения. Попросите код у администратора сайта.", 403)
     name = (data.get("name") or "").strip()
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
@@ -106,12 +173,11 @@ def register():
         raise ApiError("Некорректный e-mail.")
     if len(password) < 6:
         raise ApiError("Пароль должен содержать не менее 6 символов.")
-    db = get_db()
     if db.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
         raise ApiError("Пользователь с таким e-mail уже зарегистрирован.", 409)
     cur = db.execute(
-        "INSERT INTO users(email, name, password_hash, settings, created_at) VALUES (?,?,?,?,?)",
-        (email, name[:80], generate_password_hash(password), jdumps({}), now_iso()),
+        "INSERT INTO users(email, name, password_hash, settings, role, created_at) VALUES (?,?,?,?,?,?)",
+        (email, name[:80], generate_password_hash(password), jdumps({}), "admin" if first else "student", now_iso()),
     )
     user = db.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
     _login(user)
@@ -191,3 +257,74 @@ def update_profile():
     db.execute("UPDATE users SET name = ?, settings = ? WHERE id = ?", (name or g.user["name"], jdumps(settings), g.uid))
     user = db.execute("SELECT * FROM users WHERE id = ?", (g.uid,)).fetchone()
     return jsonify(user=public_user(user))
+
+
+# --------------------------------------------------------------------------- администрирование
+@bp.get("/admin")
+@admin_required
+def admin_info():
+    """Код приглашения и список пользователей сайта."""
+    db = get_db()
+    users = []
+    for u in db.execute(
+        """SELECT u.id, u.name, u.email, u.role, u.created_at,
+                  (SELECT COUNT(*) FROM attempts a WHERE a.user_id = u.id AND a.status = 'finished') AS tests,
+                  (SELECT MAX(answered_at) FROM answer_log l WHERE l.user_id = u.id) AS last_active
+             FROM users u ORDER BY u.id"""
+    ):
+        users.append(dict(u))
+    return jsonify(invite_code=invite_code(db), users=users)
+
+
+@bp.post("/admin/invite")
+@admin_required
+def regenerate_invite():
+    """Новый код: старый перестаёт действовать (уже созданные аккаунты не затрагиваются)."""
+    code = new_invite_code()
+    get_db().execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('invite_code', ?)", (code,))
+    return jsonify(invite_code=code)
+
+
+def _student(db, uid):
+    u = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    if not u:
+        raise ApiError("Пользователь не найден.", 404)
+    if u["role"] == "admin":
+        raise ApiError("Это действие недоступно для администратора.", 403)
+    return u
+
+
+@bp.put("/admin/users/<int:uid>/role")
+@admin_required
+def admin_set_role(uid):
+    """Назначить пользователя редактором (ведёт общие тесты) или вернуть в ученики."""
+    db = get_db()
+    _student(db, uid)
+    role = body().get("role")
+    if role not in ("editor", "student"):
+        raise ApiError("Неизвестная роль.")
+    db.execute("UPDATE users SET role = ? WHERE id = ?", (role, uid))
+    return jsonify(ok=True, role=role)
+
+
+@bp.put("/admin/users/<int:uid>/password")
+@admin_required
+def admin_set_password(uid):
+    """Новый пароль ученику (если он забыл свой). Его открытые сессии завершаются."""
+    db = get_db()
+    _student(db, uid)
+    new = body().get("password") or ""
+    if len(new) < 6:
+        raise ApiError("Пароль должен содержать не менее 6 символов.")
+    db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (generate_password_hash(new), uid))
+    return jsonify(ok=True)
+
+
+@bp.delete("/admin/users/<int:uid>")
+@admin_required
+def admin_delete_user(uid):
+    """Удаляет ученика вместе с его результатами (тесты администратора не затрагиваются)."""
+    db = get_db()
+    _student(db, uid)
+    db.execute("DELETE FROM users WHERE id = ?", (uid,))
+    return jsonify(ok=True)

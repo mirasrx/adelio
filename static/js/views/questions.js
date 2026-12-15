@@ -1,6 +1,6 @@
 // Банк вопросов: поиск, фильтры, редактирование, массовые действия
 import { api, qs } from '../api.js';
-import { refreshBadges } from '../app.js';
+import { refreshBadges, state as app } from '../app.js';
 import { esc, LETTERS, debounce, confirmDialog, modal, toast, toastError, pl, subjectChip } from '../ui.js';
 import { questionEditor, editNote, toggleFlag } from './qshared.js';
 import { imagesHTML, optionImageHTML, rich } from '../images.js';
@@ -16,11 +16,12 @@ export async function render({ el, query }) {
     page: 1, per_page: 20, selected: new Set(), items: [], total: 0,
   };
   let { subjects } = await api.get('/api/subjects');
+  const admin = !!app.user.can_edit;  // общие тесты меняют администратор и редакторы
 
   el.innerHTML = `
     <div class="page-head">
-      <div><h1>Банк вопросов</h1><p>Все ваши вопросы: поиск, редактирование, избранное, заметки.</p></div>
-      <div class="row wrap"><a class="btn" href="#/import">📥 Загрузить файл</a><button class="btn primary" id="addQ">＋ Добавить вопрос</button></div>
+      <div><h1>Банк вопросов</h1><p>${admin ? 'Все вопросы сайта: поиск, редактирование, избранное, заметки.' : 'Все тесты сайта. Избранное, закладки и заметки — личные, их видите только вы.'}</p></div>
+      ${admin ? '<div class="row wrap"><a class="btn" href="#/import">📥 Загрузить файл</a><button class="btn primary" id="addQ">＋ Добавить вопрос</button></div>' : ''}
     </div>
     <div class="toolbar">
       <label class="input-icon"><input class="input" id="search" placeholder="Поиск по тексту вопроса, вариантам, заметкам…" value="${esc(st.q)}"></label>
@@ -55,7 +56,7 @@ export async function render({ el, query }) {
     el.querySelector('#count').textContent = `Найдено: ${pl(st.total, 'вопрос', 'вопроса', 'вопросов')}`;
     if (!st.items.length) {
       list.innerHTML = `<div class="card empty"><div class="big">🔎</div><h3>${st.q || st.filter || st.subject_id ? 'Ничего не найдено' : 'Вопросов пока нет'}</h3>
-        <p>${st.q || st.filter || st.subject_id ? 'Попробуйте изменить условия поиска.' : 'Загрузите файл с тестами или добавьте вопрос вручную.'}</p></div>`;
+        <p>${st.q || st.filter || st.subject_id ? 'Попробуйте изменить условия поиска.' : (admin ? 'Загрузите файл с тестами или добавьте вопрос вручную.' : 'Администратор ещё не загрузил тесты.')}</p></div>`;
     } else {
       list.innerHTML = st.items.map((q) => `
         <div class="card q-card" data-id="${q.id}">
@@ -78,8 +79,8 @@ export async function render({ el, query }) {
             <button class="icon-btn ${q.is_favorite ? 'on' : ''}" data-act="fav" title="Избранное">${q.is_favorite ? '★' : '☆'}</button>
             <button class="icon-btn ${q.is_bookmarked ? 'on bm' : ''}" data-act="bm" title="Закладка (сложный вопрос)">🔖</button>
             <button class="icon-btn" data-act="note" title="Заметка">📝</button>
-            <button class="icon-btn" data-act="edit" title="Редактировать">✏️</button>
-            <button class="icon-btn" data-act="del" title="Удалить">🗑️</button>
+            ${admin ? `<button class="icon-btn" data-act="edit" title="Редактировать">✏️</button>
+            <button class="icon-btn" data-act="del" title="Удалить">🗑️</button>` : ''}
           </div>
         </div>`).join('');
     }
@@ -93,9 +94,9 @@ export async function render({ el, query }) {
     box.innerHTML = `<div class="bulkbar"><b>Выбрано: ${st.selected.size}</b><span class="grow"></span>
       <button class="btn sm" data-bulk="test">✍️ Тест по выбранным</button>
       <button class="btn sm" data-bulk="favorite">⭐ В избранное</button>
-      <button class="btn sm" data-bulk="move">📂 Переместить</button>
+      ${admin ? '<button class="btn sm" data-bulk="move">📂 Переместить</button>' : ''}
       <button class="btn sm" data-bulk="reset_stats">♻️ Сбросить статистику</button>
-      <button class="btn sm" data-bulk="delete">🗑️ Удалить</button>
+      ${admin ? '<button class="btn sm" data-bulk="delete">🗑️ Удалить</button>' : ''}
       <button class="btn sm" data-bulk="clear">✕</button></div>`;
   }
 
@@ -124,7 +125,7 @@ export async function render({ el, query }) {
     st.items.forEach((q) => (e.target.checked ? st.selected.add(q.id) : st.selected.delete(q.id)));
     draw();
   });
-  el.querySelector('#addQ').addEventListener('click', async () => {
+  el.querySelector('#addQ')?.addEventListener('click', async () => {
     const r = await questionEditor({ subjects, subjectId: st.subject_id });
     if (r) { toast('Вопрос добавлен', 'success'); subjects = (await api.get('/api/subjects')).subjects; load(); }
   });
@@ -187,5 +188,5 @@ export async function render({ el, query }) {
   });
 
   await load();
-  if (query.new) el.querySelector('#addQ').click();
+  if (query.new) el.querySelector('#addQ')?.click();
 }

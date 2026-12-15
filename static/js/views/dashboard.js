@@ -17,6 +17,14 @@ export async function render({ el }) {
   const todayRaw = new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
   const today = todayRaw.charAt(0).toUpperCase() + todayRaw.slice(1);
 
+  if (!t.questions && !state.user.can_edit) {
+    el.innerHTML = `
+      <div class="card hero pad-lg">
+        <h1>${greeting()}, ${esc(state.user.name)}! 👋</h1>
+        <p>Тестов пока нет — администратор сайта ещё не загрузил вопросы. Загляните чуть позже.</p>
+      </div>`;
+    return;
+  }
   if (!t.questions) {
     el.innerHTML = `
       <div class="card hero pad-lg">

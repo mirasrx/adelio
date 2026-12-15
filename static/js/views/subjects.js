@@ -1,6 +1,7 @@
 // Предметы и дисциплины
 import { api } from '../api.js';
 import { esc, fmtPct, modal, confirmDialog, toast, toastError, PALETTE, pl } from '../ui.js';
+import { state as app } from '../app.js';
 
 export async function subjectDialog(subject = null) {
   let color = subject?.color || PALETTE[Math.floor(Math.random() * PALETTE.length)];
@@ -38,20 +39,21 @@ export async function subjectDialog(subject = null) {
 
 export async function render({ el }) {
   const { subjects } = await api.get('/api/subjects');
+  const admin = !!app.user.can_edit;
   el.innerHTML = `
     <div class="page-head">
       <div><h1>Предметы</h1><p>Организуйте вопросы по дисциплинам и следите за прогрессом по каждой.</p></div>
-      <button class="btn primary" id="addSubj">＋ Новый предмет</button>
+      ${admin ? '<button class="btn primary" id="addSubj">＋ Новый предмет</button>' : ''}
     </div>
     ${subjects.length ? `<div class="grid cols-3">
       ${subjects.map((s) => `
         <div class="card subject-card" style="--c:${esc(s.color)}">
           <div class="row between" style="align-items:flex-start">
             <div class="grow"><div class="title">${esc(s.name)}</div>${s.description ? `<p class="muted small mt-sm">${esc(s.description)}</p>` : ''}</div>
-            <div class="row" style="gap:0">
+            ${admin ? `<div class="row" style="gap:0">
               <button class="icon-btn" data-edit="${s.id}" title="Редактировать">✏️</button>
               <button class="icon-btn" data-del="${s.id}" title="Удалить">🗑️</button>
-            </div>
+            </div>` : ''}
           </div>
           <div class="meta"><span>🗂️ ${pl(s.question_count, 'вопрос', 'вопроса', 'вопросов')}</span><span>🎯 точность ${fmtPct(s.accuracy)}</span>${s.mistakes_count ? `<span style="color:var(--danger)">❌ ${s.mistakes_count} с ошибками</span>` : ''}</div>
           <div><div class="row between small"><span class="muted">Освоено ${s.mastered_count} из ${s.question_count}</span><b>${fmtPct(s.progress)}</b></div>
@@ -60,14 +62,14 @@ export async function render({ el }) {
             <a class="btn sm" href="#/questions?subject_id=${s.id}">🗂️ Вопросы</a>
             <a class="btn sm" href="#/test?mode=learn&subject=${s.id}">📘 Учить</a>
             <a class="btn sm" href="#/test?mode=exam&subject=${s.id}">🎓 Экзамен</a>
-            <a class="btn sm ghost" href="#/import?subject=${s.id}">📥</a>
+            ${admin ? `<a class="btn sm ghost" href="#/import?subject=${s.id}">📥</a>` : ''}
           </div>
         </div>`).join('')}
-    </div>` : `<div class="card empty"><div class="big">📚</div><h3>Предметов пока нет</h3><p>Создайте предмет вручную или загрузите файл с вопросами — предмет создастся автоматически.</p>
-      <div class="row" style="justify-content:center"><button class="btn primary" id="addSubj2">＋ Создать предмет</button><a class="btn" href="#/import">📥 Загрузить файл</a></div></div>`}`;
+    </div>` : `<div class="card empty"><div class="big">📚</div><h3>Предметов пока нет</h3>${admin ? `<p>Создайте предмет вручную или загрузите файл с вопросами — предмет создастся автоматически.</p>
+      <div class="row" style="justify-content:center"><button class="btn primary" id="addSubj2">＋ Создать предмет</button><a class="btn" href="#/import">📥 Загрузить файл</a></div>` : '<p>Администратор ещё не загрузил тесты.</p>'}</div>`}`;
 
   const add = async () => { if (await subjectDialog()) { toast('Предмет создан', 'success'); render({ el }); } };
-  el.querySelector('#addSubj').addEventListener('click', add);
+  el.querySelector('#addSubj')?.addEventListener('click', add);
   el.querySelector('#addSubj2')?.addEventListener('click', add);
   el.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', async () => {
     const s = subjects.find((x) => x.id === +b.dataset.edit);

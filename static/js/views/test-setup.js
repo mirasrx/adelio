@@ -40,8 +40,8 @@ export async function render({ el, query }) {
 
   if (!total) {
     el.innerHTML = `<div class="page-head"><div><h1>Тестирование</h1></div></div>
-      <div class="card empty"><div class="big">📭</div><h3>В базе пока нет вопросов</h3><p>Сначала загрузите тесты или добавьте вопросы вручную.</p>
-      <div class="row" style="justify-content:center"><a class="btn primary" href="#/import">📥 Загрузить вопросы</a><a class="btn" href="#/questions?new=1">✏️ Добавить вручную</a></div></div>`;
+      <div class="card empty"><div class="big">📭</div><h3>В базе пока нет вопросов</h3>${state.user.can_edit ? `<p>Сначала загрузите тесты или добавьте вопросы вручную.</p>
+      <div class="row" style="justify-content:center"><a class="btn primary" href="#/import">📥 Загрузить вопросы</a><a class="btn" href="#/questions?new=1">✏️ Добавить вручную</a></div>` : '<p>Администратор сайта ещё не загрузил тесты.</p>'}</div>`;
     return;
   }
 

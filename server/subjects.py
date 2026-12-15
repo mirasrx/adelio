@@ -3,7 +3,7 @@ import re
 
 from flask import Blueprint, g, jsonify
 
-from .auth import ApiError, body, login_required
+from .auth import ApiError, editor_required, body, login_required
 from .db import get_db, now_iso
 from .qutil import PALETTE, owned_subject
 
@@ -22,7 +22,7 @@ def subjects_with_stats(db, uid):
                   SUM(COALESCE(st.times_answered, 0)) AS total_answered
              FROM subjects s
              LEFT JOIN questions q ON q.subject_id = s.id
-             LEFT JOIN question_stats st ON st.question_id = q.id
+             LEFT JOIN question_stats st ON st.question_id = q.id AND st.user_id = cur_uid()
             WHERE s.user_id = ?
             GROUP BY s.id
             ORDER BY s.name COLLATE NOCASE""",
@@ -51,7 +51,7 @@ def subjects_with_stats(db, uid):
 @bp.get("")
 @login_required
 def list_subjects():
-    return jsonify(subjects=subjects_with_stats(get_db(), g.uid))
+    return jsonify(subjects=subjects_with_stats(get_db(), g.lib))
 
 
 def _validate(data, partial=False):
@@ -68,32 +68,32 @@ def _validate(data, partial=False):
 
 
 @bp.post("")
-@login_required
+@editor_required
 def create_subject():
     db = get_db()
     name, color, desc = _validate(body())
-    if db.execute("SELECT 1 FROM subjects WHERE user_id = ? AND name = ?", (g.uid, name)).fetchone():
+    if db.execute("SELECT 1 FROM subjects WHERE user_id = ? AND name = ?", (g.lib, name)).fetchone():
         raise ApiError("Предмет с таким названием уже существует.", 409)
     if not color:
-        count = db.execute("SELECT COUNT(*) FROM subjects WHERE user_id = ?", (g.uid,)).fetchone()[0]
+        count = db.execute("SELECT COUNT(*) FROM subjects WHERE user_id = ?", (g.lib,)).fetchone()[0]
         color = PALETTE[count % len(PALETTE)]
     cur = db.execute(
         "INSERT INTO subjects(user_id, name, description, color, created_at) VALUES (?,?,?,?,?)",
-        (g.uid, name, desc, color, now_iso()),
+        (g.lib, name, desc, color, now_iso()),
     )
     return jsonify(id=cur.lastrowid), 201
 
 
 @bp.put("/<int:sid>")
-@login_required
+@editor_required
 def update_subject(sid):
     db = get_db()
-    subj = owned_subject(db, g.uid, sid)
+    subj = owned_subject(db, g.lib, sid)
     data = body()
     name, color, desc = _validate(data, partial=True)
     name = name or subj["name"]
     if name != subj["name"] and db.execute(
-        "SELECT 1 FROM subjects WHERE user_id = ? AND name = ? AND id != ?", (g.uid, name, sid)
+        "SELECT 1 FROM subjects WHERE user_id = ? AND name = ? AND id != ?", (g.lib, name, sid)
     ).fetchone():
         raise ApiError("Предмет с таким названием уже существует.", 409)
     db.execute(
@@ -104,9 +104,9 @@ def update_subject(sid):
 
 
 @bp.delete("/<int:sid>")
-@login_required
+@editor_required
 def delete_subject(sid):
     db = get_db()
-    owned_subject(db, g.uid, sid)
+    owned_subject(db, g.lib, sid)
     db.execute("DELETE FROM subjects WHERE id = ?", (sid,))  # вопросы удаляются каскадно
     return jsonify(ok=True)

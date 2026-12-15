@@ -8,7 +8,7 @@ from datetime import datetime
 
 from flask import g, current_app
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
     name          TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     settings      TEXT NOT NULL DEFAULT '{}',
+    role          TEXT NOT NULL DEFAULT 'student',   -- admin: ведёт общий банк тестов; student: проходит их
     created_at    TEXT NOT NULL
 );
 
@@ -68,8 +69,8 @@ CREATE TABLE IF NOT EXISTS images (
     UNIQUE (user_id, sha1)
 );
 
-CREATE TABLE IF NOT EXISTS question_stats (
-    question_id      INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS question_stats (           -- у каждого пользователя своя статистика по вопросу
+    question_id      INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
     user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     times_answered   INTEGER NOT NULL DEFAULT 0,
     times_correct    INTEGER NOT NULL DEFAULT 0,
@@ -77,9 +78,18 @@ CREATE TABLE IF NOT EXISTS question_stats (
     streak           INTEGER NOT NULL DEFAULT 0,   -- правильных ответов подряд
     in_mistakes      INTEGER NOT NULL DEFAULT 0,   -- находится в «работе над ошибками»
     last_correct     INTEGER,
-    last_answered_at TEXT
+    last_answered_at TEXT,
+    PRIMARY KEY (user_id, question_id)
 );
-CREATE INDEX IF NOT EXISTS idx_stats_user ON question_stats(user_id, in_mistakes);
+
+CREATE TABLE IF NOT EXISTS marks (                    -- личные отметки: избранное, закладки, заметки
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    question_id   INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    is_favorite   INTEGER NOT NULL DEFAULT 0,
+    is_bookmarked INTEGER NOT NULL DEFAULT 0,
+    note          TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, question_id)
+);
 
 CREATE TABLE IF NOT EXISTS attempts (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -128,10 +138,19 @@ def ulower(s):
     return s.lower().replace("ё", "е") if isinstance(s, str) else s
 
 
+def _cur_uid():
+    try:
+        return g.get("uid")
+    except RuntimeError:  # вне запроса (обслуживание, миграции)
+        return None
+
+
 def connect(path):
     conn = sqlite3.connect(path, timeout=30, isolation_level=None)  # autocommit, транзакции явно
     conn.row_factory = sqlite3.Row
     conn.create_function("ulower", 1, ulower, deterministic=True)
+    # cur_uid() — текущий пользователь в SQL: личная статистика и отметки подключаются по нему
+    conn.create_function("cur_uid", 0, _cur_uid)
     conn.execute("PRAGMA foreign_keys = ON")
     # WAL — устойчивость к сбоям; на сетевом диске хостинга безопаснее классический журнал (ADELIO_JOURNAL=DELETE)
     journal = os.environ.get("ADELIO_JOURNAL", "WAL").upper()
@@ -181,11 +200,69 @@ def init_db(path):
         conn.execute("ALTER TABLE questions ADD COLUMN images TEXT NOT NULL DEFAULT '[]'")
     if "option_images" not in cols:
         conn.execute("ALTER TABLE questions ADD COLUMN option_images TEXT NOT NULL DEFAULT '[]'")
+    _migrate_v3(conn)
     conn.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
         (str(SCHEMA_VERSION),),
     )
     conn.close()
+
+
+def _migrate_v3(conn):
+    """Версия 3: общий банк тестов (администратор + ученики), личные отметки и статистика."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+        if "role" not in ucols:
+            conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'student'")
+        if not conn.execute("SELECT 1 FROM users WHERE role = 'admin'").fetchone():
+            # первый зарегистрированный пользователь — владелец тестов
+            conn.execute("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users)")
+
+        # статистика: раньше одна строка на вопрос, теперь — на пару (пользователь, вопрос)
+        pk = [r["name"] for r in sorted(conn.execute("PRAGMA table_info(question_stats)"), key=lambda r: r["pk"]) if r["pk"]]
+        if pk == ["question_id"]:
+            conn.execute("DROP INDEX IF EXISTS idx_stats_user")
+            conn.execute("ALTER TABLE question_stats RENAME TO question_stats_v2")
+            conn.execute(
+                """CREATE TABLE question_stats (
+                       question_id      INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+                       user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                       times_answered   INTEGER NOT NULL DEFAULT 0,
+                       times_correct    INTEGER NOT NULL DEFAULT 0,
+                       times_wrong      INTEGER NOT NULL DEFAULT 0,
+                       streak           INTEGER NOT NULL DEFAULT 0,
+                       in_mistakes      INTEGER NOT NULL DEFAULT 0,
+                       last_correct     INTEGER,
+                       last_answered_at TEXT,
+                       PRIMARY KEY (user_id, question_id))"""
+            )
+            conn.execute("INSERT INTO question_stats SELECT question_id, user_id, times_answered, times_correct, times_wrong,"
+                         " streak, in_mistakes, last_correct, last_answered_at FROM question_stats_v2")
+            conn.execute("DROP TABLE question_stats_v2")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stats_user ON question_stats(user_id, in_mistakes)")
+
+        # избранное/закладки/заметки переезжают из вопроса в личные отметки владельца
+        conn.execute(
+            """INSERT OR IGNORE INTO marks(user_id, question_id, is_favorite, is_bookmarked, note)
+               SELECT user_id, id, is_favorite, is_bookmarked, note FROM questions
+                WHERE is_favorite = 1 OR is_bookmarked = 1 OR note != ''"""
+        )
+        conn.execute("UPDATE questions SET is_favorite = 0, is_bookmarked = 0, note = ''"
+                     " WHERE is_favorite = 1 OR is_bookmarked = 1 OR note != ''")
+
+        if not conn.execute("SELECT 1 FROM meta WHERE key = 'invite_code'").fetchone():
+            conn.execute("INSERT INTO meta(key, value) VALUES ('invite_code', ?)", (new_invite_code(),))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def new_invite_code():
+    import secrets
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # без похожих символов (0/O, 1/I)
+    return "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(2))
 
 
 def snapshot(path, backup_dir, keep=10):

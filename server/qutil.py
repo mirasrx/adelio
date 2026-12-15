@@ -129,7 +129,7 @@ def owned_subject(db, uid, subject_id):
     return row
 
 
-def insert_question(db, uid, subject_id, q, extra=None):
+def insert_question(db, uid, subject_id, q, extra=None, marks_uid=None):
     """Вставляет вопрос (dict из clean_question). Возвращает id или None, если это дубликат."""
     h = question_hash(q["text"], q["options"], q["images"], q["option_images"])
     if db.execute("SELECT 1 FROM questions WHERE user_id = ? AND hash = ?", (uid, h)).fetchone():
@@ -138,15 +138,38 @@ def insert_question(db, uid, subject_id, q, extra=None):
     ts = now_iso()
     cur = db.execute(
         """INSERT INTO questions(user_id, subject_id, text, options, correct, explanation, hash,
-               is_favorite, is_bookmarked, note, images, option_images, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               images, option_images, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
         (
             uid, subject_id, q["text"], jdumps(q["options"]), jdumps(q["correct"]), q["explanation"], h,
-            1 if extra.get("is_favorite") else 0, 1 if extra.get("is_bookmarked") else 0,
-            str(extra.get("note") or ""), jdumps(q["images"]), jdumps(q["option_images"]), ts, ts,
+            jdumps(q["images"]), jdumps(q["option_images"]), ts, ts,
         ),
     )
-    return cur.lastrowid
+    qid = cur.lastrowid
+    # личные отметки (избранное, заметка) того, кто добавляет вопрос — например, из резервной копии
+    fav, bm, note = bool(extra.get("is_favorite")), bool(extra.get("is_bookmarked")), str(extra.get("note") or "")[:5000]
+    if fav or bm or note:
+        set_marks(db, marks_uid or uid, qid, is_favorite=fav, is_bookmarked=bm, note=note)
+    return qid
+
+
+# столбцы личных отметок текущего пользователя (подключаются через LEFT JOIN marks mk)
+MARK_COLS = ("COALESCE(mk.is_favorite, 0) AS mk_favorite, COALESCE(mk.is_bookmarked, 0) AS mk_bookmarked,"
+             " COALESCE(mk.note, '') AS mk_note")
+MARK_JOIN = " LEFT JOIN marks mk ON mk.question_id = q.id AND mk.user_id = cur_uid()"
+STATS_JOIN = " LEFT JOIN question_stats st ON st.question_id = q.id AND st.user_id = cur_uid()"
+
+
+def set_marks(db, uid, qid, **values):
+    """Меняет личные отметки пользователя к вопросу: is_favorite, is_bookmarked, note."""
+    db.execute("INSERT OR IGNORE INTO marks(user_id, question_id) VALUES (?, ?)", (uid, qid))
+    for key, val in values.items():
+        if key in ("is_favorite", "is_bookmarked"):
+            db.execute(f"UPDATE marks SET {key} = ? WHERE user_id = ? AND question_id = ?", (1 if val else 0, uid, qid))
+        elif key == "note":
+            db.execute("UPDATE marks SET note = ? WHERE user_id = ? AND question_id = ?", (str(val or "")[:5000], uid, qid))
+    db.execute("DELETE FROM marks WHERE user_id = ? AND question_id = ? AND is_favorite = 0 AND is_bookmarked = 0"
+               " AND note = ''", (uid, qid))
 
 
 def serialize_question(row, with_stats=True):
@@ -159,13 +182,14 @@ def serialize_question(row, with_stats=True):
         "explanation": row["explanation"],
         "images": jloads(row["images"], []),
         "option_images": jloads(row["option_images"], []),
-        "is_favorite": bool(row["is_favorite"]),
-        "is_bookmarked": bool(row["is_bookmarked"]),
-        "note": row["note"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
     keys = row.keys()
+    mk = "mk_favorite" in keys
+    q["is_favorite"] = bool(row["mk_favorite"]) if mk else False
+    q["is_bookmarked"] = bool(row["mk_bookmarked"]) if mk else False
+    q["note"] = row["mk_note"] if mk else ""
     if "subject_name" in keys:
         q["subject_name"] = row["subject_name"]
         q["subject_color"] = row["subject_color"]
@@ -188,10 +212,10 @@ def record_answer(db, uid, attempt_id, question_id, subject_id, chosen, is_corre
         "INSERT INTO answer_log(user_id, attempt_id, question_id, subject_id, chosen, is_correct, answered_at) VALUES (?,?,?,?,?,?,?)",
         (uid, attempt_id, question_id, subject_id, jdumps(chosen), 1 if is_correct else 0, ts),
     )
-    st = db.execute("SELECT * FROM question_stats WHERE question_id = ?", (question_id,)).fetchone()
+    st = db.execute("SELECT * FROM question_stats WHERE question_id = ? AND user_id = ?", (question_id, uid)).fetchone()
     if not st:
         db.execute("INSERT INTO question_stats(question_id, user_id) VALUES (?, ?)", (question_id, uid))
-        st = db.execute("SELECT * FROM question_stats WHERE question_id = ?", (question_id,)).fetchone()
+        st = db.execute("SELECT * FROM question_stats WHERE question_id = ? AND user_id = ?", (question_id, uid)).fetchone()
     if is_correct:
         streak = st["streak"] + 1
         in_mistakes = st["in_mistakes"]
@@ -200,13 +224,13 @@ def record_answer(db, uid, attempt_id, question_id, subject_id, chosen, is_corre
             in_mistakes = 0
         db.execute(
             """UPDATE question_stats SET times_answered = times_answered + 1, times_correct = times_correct + 1,
-                   streak = ?, in_mistakes = ?, last_correct = 1, last_answered_at = ? WHERE question_id = ?""",
-            (streak, in_mistakes, ts, question_id),
+                   streak = ?, in_mistakes = ?, last_correct = 1, last_answered_at = ? WHERE question_id = ? AND user_id = ?""",
+            (streak, in_mistakes, ts, question_id, uid),
         )
         return {"streak": streak, "in_mistakes": bool(in_mistakes), "removed_from_mistakes": removed}
     db.execute(
         """UPDATE question_stats SET times_answered = times_answered + 1, times_wrong = times_wrong + 1,
-               streak = 0, in_mistakes = 1, last_correct = 0, last_answered_at = ? WHERE question_id = ?""",
-        (ts, question_id),
+               streak = 0, in_mistakes = 1, last_correct = 0, last_answered_at = ? WHERE question_id = ? AND user_id = ?""",
+        (ts, question_id, uid),
     )
     return {"streak": 0, "in_mistakes": True, "removed_from_mistakes": False}

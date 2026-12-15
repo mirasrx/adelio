@@ -1,7 +1,7 @@
 // Настройки профиля, параметры тестов, резервное копирование
 import { api } from '../api.js';
 import { state, refreshBadges } from '../app.js';
-import { esc, setBusy, toast, toastError, pl } from '../ui.js';
+import { esc, setBusy, toast, toastError, pl, modal, confirmDialog, fmtDate } from '../ui.js';
 
 export async function render({ el }) {
   const u = state.user;
@@ -9,6 +9,18 @@ export async function render({ el }) {
   const { subjects } = await api.get('/api/subjects');
   el.innerHTML = `
     <div class="page-head"><div><h1>Настройки</h1><p>Профиль, параметры тестирования и резервное копирование базы вопросов.</p></div></div>
+    ${u.is_admin ? `<div class="card stack" id="adminCard" style="margin-bottom:18px">
+      <h3>👥 Пользователи сайта</h3>
+      <p class="small muted">Все зарегистрированные видят общие тесты и проходят их; результаты, ошибки, избранное и заметки у каждого свои. Загружать и править тесты можете вы и <b>редакторы</b> — назначьте роль в списке ниже. Управлять пользователями можете только вы.</p>
+      <div class="row wrap" style="align-items:flex-end;gap:10px">
+        <div class="field" style="margin:0"><label>Код приглашения</label>
+          <div class="row" style="gap:6px"><input class="input" id="invCode" readonly style="font-family:monospace;font-size:18px;letter-spacing:.12em;max-width:190px;text-align:center">
+          <button class="btn" id="invCopy" title="Скопировать">📋</button></div></div>
+        <button class="btn" id="invNew">🔄 Новый код</button>
+      </div>
+      <p class="small muted">Отправьте код тому, кого хотите пригласить: он вводит его при регистрации. Новый код отменяет старый, а уже созданные аккаунты продолжают работать.</p>
+      <div id="usersBox"><div class="loader"><div class="spinner"></div></div></div>
+    </div>` : ''}
     <div class="grid cols-2">
       <div class="card stack">
         <h3>👤 Профиль</h3>
@@ -36,12 +48,12 @@ export async function render({ el }) {
             <button class="btn" data-exp="xlsx">⬇️ Excel</button>
             <button class="btn" data-exp="csv">⬇️ CSV</button>
           </div>
-          <hr style="border:none;border-top:1px solid var(--border);width:100%">
+          ${u.is_admin ? `<hr style="border:none;border-top:1px solid var(--border);width:100%">
           <div class="field"><label>Восстановить из резервной копии (.json)</label>
             <input type="file" id="restoreFile" accept=".json,application/json" class="input"></div>
           <p class="small muted">Восстановление добавляет недостающие вопросы — существующие не перезаписываются и не дублируются.</p>
           <div><button class="btn" id="restore">♻️ Восстановить</button></div>
-          <div id="restoreRes"></div>
+          <div id="restoreRes"></div>` : ''}
         </div>
         <div class="card stack">
           <h3>🔒 Смена пароля</h3>
@@ -49,7 +61,7 @@ export async function render({ el }) {
           <div class="field"><label>Новый пароль</label><input class="input" type="password" id="pwNew" autocomplete="new-password" placeholder="не менее 6 символов"></div>
           <div><button class="btn" id="savePw">Изменить пароль</button></div>
         </div>
-        <div class="card small muted">🛡️ Данные хранятся в базе SQLite на сервере (журналирование WAL), сервер автоматически делает снимки базы каждые 6 часов и при запуске (последние 10 копий в папке <code>data/backups</code>).</div>
+        ${u.is_admin ? '<div class="card small muted">🛡️ Данные хранятся в базе SQLite на сервере; сервер автоматически делает снимки базы каждые 6 часов (последние 10 копий в папке <code>data/backups</code>).</div>' : ''}
       </div>
     </div>`;
 
@@ -69,7 +81,7 @@ export async function render({ el }) {
         },
       });
       state.user = r.user;
-      document.querySelector('.sidebar-user .who b').textContent = r.user.name;
+      document.querySelector('.sidebar-user .who b').firstChild.textContent = r.user.name;
       toast('Настройки сохранены', 'success');
     } catch (err) { toastError(err); }
     setBusy(btn, false);
@@ -83,7 +95,7 @@ export async function render({ el }) {
     a.click();
     a.remove();
   }));
-  $('#restore').addEventListener('click', async (e) => {
+  $('#restore')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const f = $('#restoreFile').files[0];
     if (!f) return toast('Выберите файл резервной копии', 'warn');
@@ -99,6 +111,7 @@ export async function render({ el }) {
     }
     setBusy(btn, false);
   });
+  if (u.is_admin) initAdmin(el);
   $('#savePw').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     setBusy(btn, true);
@@ -110,4 +123,67 @@ export async function render({ el }) {
     } catch (err) { toastError(err); }
     setBusy(btn, false);
   });
+}
+
+// ---------------------------------------------------------------- администрирование
+async function initAdmin(el) {
+  const $ = (q) => el.querySelector(q);
+  const box = $('#usersBox');
+
+  async function load() {
+    let r;
+    try { r = await api.get('/api/auth/admin'); } catch (err) { box.innerHTML = `<div class="form-error">${esc(err.message)}</div>`; return; }
+    $('#invCode').value = r.invite_code;
+    const students = r.users.filter((x) => x.role !== 'admin');
+    box.innerHTML = students.length ? `<div class="table-wrap"><table class="table">
+      <thead><tr><th>Имя</th><th>E-mail</th><th>Роль</th><th>Зарегистрирован</th><th>Тестов</th><th>Активность</th><th></th></tr></thead>
+      <tbody>${students.map((x) => `<tr data-uid="${x.id}">
+        <td><b>${esc(x.name)}</b></td><td>${esc(x.email)}</td>
+        <td><select class="select" data-role style="min-width:130px;padding:6px 30px 6px 10px"><option value="student" ${x.role === 'student' ? 'selected' : ''}>Ученик</option><option value="editor" ${x.role === 'editor' ? 'selected' : ''}>✏️ Редактор</option></select></td>
+        <td class="small">${fmtDate(x.created_at)}</td>
+        <td>${x.tests}</td><td class="small">${x.last_active ? fmtDate(x.last_active) : '—'}</td>
+        <td style="white-space:nowrap"><button class="icon-btn" data-pw title="Задать новый пароль">🔑</button><button class="icon-btn" data-rm title="Удалить пользователя">🗑️</button></td>
+      </tr>`).join('')}</tbody></table></div>`
+      : '<p class="small muted">Пока никто не зарегистрировался по приглашению.</p>';
+  }
+
+  $('#invCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('#invCode').value); toast('Код скопирован', 'success'); }
+    catch { $('#invCode').select(); document.execCommand('copy'); toast('Код скопирован', 'success'); }
+  });
+  $('#invNew').addEventListener('click', async () => {
+    if (!(await confirmDialog('Создать новый код приглашения? Старый перестанет действовать (уже зарегистрированные пользователи не затронуты).', { ok: 'Создать' }))) return;
+    try { $('#invCode').value = (await api.post('/api/auth/admin/invite')).invite_code; toast('Новый код создан', 'success'); } catch (err) { toastError(err); }
+  });
+  box.addEventListener('change', async (e) => {
+    const sel = e.target.closest('[data-role]');
+    if (!sel) return;
+    const row = sel.closest('[data-uid]');
+    const name = row.querySelector('b').textContent;
+    try {
+      await api.put(`/api/auth/admin/users/${row.dataset.uid}/role`, { role: sel.value });
+      toast(sel.value === 'editor' ? `${name} теперь редактор: может загружать и править тесты` : `${name} теперь ученик`, 'success');
+    } catch (err) { toastError(err); load(); }
+  });
+  box.addEventListener('click', async (e) => {
+    const row = e.target.closest('[data-uid]');
+    if (!row) return;
+    const id = row.dataset.uid;
+    const name = row.querySelector('b').textContent;
+    if (e.target.closest('[data-pw]')) {
+      const pw = await modal({
+        title: `Новый пароль: ${name}`,
+        body: '<div class="stack"><p class="small muted">Если пользователь забыл пароль — задайте новый и сообщите ему. Он сможет сменить его в настройках.</p><input class="input" data-pw type="text" minlength="6" placeholder="не менее 6 символов" autocomplete="off"></div>',
+        foot: '<button class="btn" data-close>Отмена</button><button class="btn primary" data-ok>Сохранить</button>',
+        onMount: (m, close) => m.querySelector('[data-ok]').addEventListener('click', () => close(m.querySelector('[data-pw]').value)),
+      });
+      if (!pw) return;
+      try { await api.put(`/api/auth/admin/users/${id}/password`, { password: pw }); toast('Пароль изменён', 'success'); } catch (err) { toastError(err); }
+    }
+    if (e.target.closest('[data-rm]')) {
+      if (!(await confirmDialog(`Удалить пользователя «${name}»? Его результаты и статистика будут удалены. Тесты сайта не пострадают.`, { danger: true, ok: 'Удалить' }))) return;
+      try { await api.del(`/api/auth/admin/users/${id}`); toast('Пользователь удалён', 'success'); load(); } catch (err) { toastError(err); }
+    }
+  });
+  load();
 }

@@ -78,6 +78,15 @@ class ImagesTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def fresh_site(self):
+        """Клиент другого (нового) сайта, где зарегистрирован первый — администратор."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = create_app(tmp.name, start_backups=False).test_client()
+        r = c.post("/api/auth/register", json={"name": "Б", "email": "new@test.kz", "password": "secret1"}, headers=H)
+        self.assertEqual(r.status_code, 201, r.json)
+        return c
+
     def upload(self, data, name="a.png"):
         return self.c.post("/api/images", data={"file": (io.BytesIO(data), name)}, headers=H,
                            content_type="multipart/form-data")
@@ -132,13 +141,21 @@ class ImagesTest(unittest.TestCase):
         self.assertEqual(r.json["question"]["images"], [])
         self.assertEqual(r.json["question"]["option_images"], [None, o_img])
 
-        # другой пользователь не видит картинку
-        other = self.app.test_client()
-        other.post("/api/auth/register", json={"name": "Б", "email": "b@test.kz", "password": "secret1"}, headers=H)
-        self.assertEqual(other.get(f"/api/images/{o_img}").status_code, 404)
+        # без входа картинку не получить; ученик сайта видит картинки общих тестов, но не загружает свои
+        anon = self.app.test_client()
+        self.assertEqual(anon.get(f"/api/images/{o_img}").status_code, 401)
+        code = self.c.get("/api/auth/admin").json["invite_code"]
+        student = self.app.test_client()
+        r = student.post("/api/auth/register", json={"name": "Б", "email": "b@test.kz", "password": "secret1", "invite": code}, headers=H)
+        self.assertEqual(r.status_code, 201, r.json)
+        self.assertEqual(student.get(f"/api/images/{o_img}").status_code, 200)
+        r = student.post("/api/images", data={"file": (io.BytesIO(png("red")), "a.png")}, headers=H,
+                         content_type="multipart/form-data")
+        self.assertEqual(r.status_code, 403)
 
-        # резервная копия: картинки переносятся в другой аккаунт
+        # резервная копия: картинки переносятся на другой сайт
         backup = self.c.get("/api/backup/export?format=json").data
+        other = self.fresh_site()
         r = other.post("/api/backup/restore", data={"file": (io.BytesIO(backup), "b.json")}, headers=H,
                        content_type="multipart/form-data")
         self.assertEqual(r.status_code, 200, r.json)
@@ -216,8 +233,7 @@ class ImagesTest(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         # резервная копия переносит формулы внутри текста с новыми id
         backup = self.c.get("/api/backup/export?format=json").data
-        other = self.app.test_client()
-        other.post("/api/auth/register", json={"name": "Б", "email": "f@test.kz", "password": "secret1"}, headers=H)
+        other = self.fresh_site()
         r = other.post("/api/backup/restore", data={"file": (io.BytesIO(backup), "b.json")}, headers=H,
                        content_type="multipart/form-data")
         self.assertEqual(r.json["added"], 1, r.json)

@@ -8,7 +8,7 @@ from flask import Blueprint, g, jsonify, request
 from .auth import ApiError, body, login_required, user_settings
 from .db import get_db, jdumps, jloads, now_iso, transaction
 from .questions import FILTERS
-from .qutil import record_answer
+from .qutil import MARK_COLS, MARK_JOIN, STATS_JOIN, record_answer
 
 bp = Blueprint("attempts", __name__, url_prefix="/api/attempts")
 
@@ -41,11 +41,11 @@ def load_questions(db, ids):
         return {}
     marks = ",".join("?" * len(ids))
     rows = db.execute(
-        f"""SELECT q.*, s.name AS subject_name, st.times_wrong, st.streak, st.in_mistakes
+        f"""SELECT q.*, s.name AS subject_name, st.times_wrong, st.streak, st.in_mistakes, {MARK_COLS}
               FROM questions q JOIN subjects s ON s.id = q.subject_id
-              LEFT JOIN question_stats st ON st.question_id = q.id
+              {STATS_JOIN} {MARK_JOIN}
              WHERE q.user_id = ? AND q.id IN ({marks})""",
-        [g.uid] + list(ids),
+        [g.lib] + list(ids),
     ).fetchall()
     return {r["id"]: r for r in rows}
 
@@ -104,7 +104,7 @@ def create_from(db, data):
     source = "mistakes" if mode == "mistakes" else data.get("source", "all")
 
     where = ["q.user_id = ?"]
-    params = [g.uid]
+    params = [g.lib]
     if explicit_ids:
         where.append(f"q.id IN ({','.join('?' * len(explicit_ids))})")
         params += explicit_ids
@@ -115,7 +115,7 @@ def create_from(db, data):
         if source in FILTERS:
             where.append(FILTERS[source])
     rows = db.execute(
-        "SELECT q.id, q.correct FROM questions q LEFT JOIN question_stats st ON st.question_id = q.id WHERE "
+        "SELECT q.id, q.correct FROM questions q" + STATS_JOIN + MARK_JOIN + " WHERE "
         + " AND ".join(where) + " ORDER BY q.id",
         params,
     ).fetchall()
@@ -166,7 +166,7 @@ def create_from(db, data):
     else:
         names = [r["name"] for r in db.execute(
             f"SELECT name FROM subjects WHERE user_id = ? AND id IN ({','.join('?' * len(subject_ids))})",
-            [g.uid] + subject_ids,
+            [g.lib] + subject_ids,
         )] if subject_ids else []
         scope = names[0] if len(names) == 1 else (f"{len(names)} предмета(ов)" if names else "Все предметы")
         title = f"{MODES[mode]} · {scope}"
@@ -212,9 +212,9 @@ def build_state(db, att, elapsed):
             "multi": len(correct) > 1,
             "answer": chosen,
             "flagged": bool(flags.get(str(q["id"]))),
-            "is_favorite": bool(q["is_favorite"]),
-            "is_bookmarked": bool(q["is_bookmarked"]),
-            "note": q["note"],
+            "is_favorite": bool(q["mk_favorite"]),
+            "is_bookmarked": bool(q["mk_bookmarked"]),
+            "note": q["mk_note"],
         }
         if reveal and chosen is not None:
             entry["feedback"] = {
@@ -312,7 +312,8 @@ def answer(aid):
         ok = chosen == sorted(correct)
         required = jloads(att["settings"], {}).get("required_streak", 3)
         st = record_answer(db, g.uid, aid, qid, q["subject_id"], chosen, ok, required)
-        times_wrong = db.execute("SELECT times_wrong FROM question_stats WHERE question_id = ?", (qid,)).fetchone()[0]
+        times_wrong = db.execute("SELECT times_wrong FROM question_stats WHERE question_id = ? AND user_id = ?",
+                                 (qid, g.uid)).fetchone()[0]
     return jsonify(
         ok=True,
         answered=len(answers),
@@ -430,8 +431,8 @@ def result(aid):
             "correct": correct,
             "status": status,
             "explanation": q["explanation"],
-            "is_favorite": bool(q["is_favorite"]),
-            "is_bookmarked": bool(q["is_bookmarked"]),
+            "is_favorite": bool(q["mk_favorite"]),
+            "is_bookmarked": bool(q["mk_bookmarked"]),
         })
     return jsonify(result=summary(att), review=review)
 
