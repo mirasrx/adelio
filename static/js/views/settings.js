@@ -12,6 +12,9 @@ export async function render({ el }) {
     ${u.is_admin ? `<div class="card stack" id="adminCard" style="margin-bottom:18px">
       <h3>👥 Пользователи сайта</h3>
       <p class="small muted">Все зарегистрированные видят общие тесты и проходят их; результаты, ошибки, избранное и заметки у каждого свои. Загружать и править тесты можете вы и <b>редакторы</b> — назначьте роль в списке ниже. Управлять пользователями можете только вы.</p>
+      <label class="switch"><input type="checkbox" id="invReq"><span class="track"></span>Регистрация только по коду приглашения</label>
+      <p class="small muted" id="invOff">Сейчас регистрация открыта: любой, кто знает адрес сайта, может создать аккаунт и проходить тесты. Включите код, если на сайт начнут заходить посторонние.</p>
+      <div id="invOn" class="stack hidden">
       <div class="row wrap" style="align-items:flex-end;gap:10px">
         <div class="field" style="margin:0"><label>Код приглашения</label>
           <div class="row" style="gap:6px"><input class="input" id="invCode" readonly style="font-family:monospace;font-size:18px;letter-spacing:.12em;max-width:190px;text-align:center">
@@ -19,6 +22,7 @@ export async function render({ el }) {
         <button class="btn" id="invNew">🔄 Новый код</button>
       </div>
       <p class="small muted">Отправьте код тому, кого хотите пригласить: он вводит его при регистрации. Новый код отменяет старый, а уже созданные аккаунты продолжают работать.</p>
+      </div>
       <div id="usersBox"><div class="loader"><div class="spinner"></div></div></div>
     </div>` : ''}
     <div class="grid cols-2">
@@ -134,6 +138,8 @@ async function initAdmin(el) {
     let r;
     try { r = await api.get('/api/auth/admin'); } catch (err) { box.innerHTML = `<div class="form-error">${esc(err.message)}</div>`; return; }
     $('#invCode').value = r.invite_code;
+    $('#invReq').checked = r.invite_required;
+    showInvite(r.invite_required);
     const students = r.users.filter((x) => x.role !== 'admin');
     box.innerHTML = students.length ? `<div class="table-wrap"><table class="table">
       <thead><tr><th>Имя</th><th>E-mail</th><th>Роль</th><th>Зарегистрирован</th><th>Тестов</th><th>Активность</th><th></th></tr></thead>
@@ -144,9 +150,21 @@ async function initAdmin(el) {
         <td>${x.tests}</td><td class="small">${x.last_active ? fmtDate(x.last_active) : '—'}</td>
         <td style="white-space:nowrap"><button class="icon-btn" data-pw title="Задать новый пароль">🔑</button><button class="icon-btn" data-rm title="Удалить пользователя">🗑️</button></td>
       </tr>`).join('')}</tbody></table></div>`
-      : '<p class="small muted">Пока никто не зарегистрировался по приглашению.</p>';
+      : '<p class="small muted">Пока никто, кроме вас, не зарегистрировался.</p>';
   }
 
+  function showInvite(on) {
+    $('#invOn').classList.toggle('hidden', !on);
+    $('#invOff').classList.toggle('hidden', on);
+  }
+  $('#invReq').addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    try {
+      await api.put('/api/auth/admin/invite-required', { value: on });
+      showInvite(on);
+      toast(on ? 'Теперь новые пользователи регистрируются только по коду' : 'Регистрация открыта для всех', 'success');
+    } catch (err) { e.target.checked = !on; toastError(err); }
+  });
   $('#invCopy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText($('#invCode').value); toast('Код скопирован', 'success'); }
     catch { $('#invCode').select(); document.execCommand('copy'); toast('Код скопирован', 'success'); }

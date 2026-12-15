@@ -88,6 +88,8 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(admin["is_admin"])
         sid = self.import_sample()
         code = self.c.get("/api/auth/admin").json["invite_code"]
+        self.assertFalse(self.c.get("/api/auth/admin").json["invite_required"])  # по умолчанию регистрация открыта
+        self.assertEqual(self.c.put("/api/auth/admin/invite-required", json={"value": True}, headers=H).status_code, 200)
         qid = self.c.get("/api/questions").json["items"][0]["id"]
         self.post("/api/auth/logout")
         # без кода и с неверным кодом зарегистрироваться нельзя
@@ -141,6 +143,17 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.c.delete(f"/api/auth/admin/users/{sid_student}", headers=H).status_code, 200)
         self.assertEqual(len(self.c.get("/api/auth/admin").json["users"]), 2)
         self.assertEqual(self.c.get("/api/questions").json["total"], 3)
+
+    def test_open_registration(self):
+        self.register()
+        self.import_sample()
+        self.post("/api/auth/logout")
+        info = self.c.get("/api/auth/signup-info").json
+        self.assertEqual((info["invite_required"], info["first"]), (False, False))
+        me = self.register("free@test.kz")  # без кода
+        self.assertFalse(me["can_edit"])
+        self.assertEqual(self.c.get("/api/questions").json["total"], 3)
+        self.assertEqual(self.c.put("/api/auth/admin/invite-required", json={"value": True}, headers=H).status_code, 403)
 
     def test_editor_role(self):
         self.register()

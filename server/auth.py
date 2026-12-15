@@ -141,14 +141,21 @@ def invite_code(db):
     return code
 
 
+def invite_enabled(db):
+    """Регистрация только по коду — включает администратор (по умолчанию регистрация открыта)."""
+    row = db.execute("SELECT value FROM meta WHERE key = 'invite_required'").fetchone()
+    return bool(row and row["value"] == "1")
+
+
 def _norm_code(code):
     return re.sub(r"[^A-Z0-9]", "", str(code or "").upper())
 
 
 @bp.get("/signup-info")
 def signup_info():
-    has_users = get_db().execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
-    return jsonify(invite_required=has_users)
+    db = get_db()
+    has_users = db.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+    return jsonify(invite_required=has_users and invite_enabled(db), first=not has_users)
 
 
 @bp.post("/register")
@@ -157,7 +164,7 @@ def register():
     db = get_db()
     data = body()
     first = db.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
-    if not first:
+    if not first and invite_enabled(db):
         ip = request.remote_addr or "?"
         if _rate_limited(ip):
             raise ApiError("Слишком много неудачных попыток. Подождите 10 минут.", 429)
@@ -273,7 +280,15 @@ def admin_info():
              FROM users u ORDER BY u.id"""
     ):
         users.append(dict(u))
-    return jsonify(invite_code=invite_code(db), users=users)
+    return jsonify(invite_code=invite_code(db), invite_required=invite_enabled(db), users=users)
+
+
+@bp.put("/admin/invite-required")
+@admin_required
+def set_invite_required():
+    on = bool(body().get("value"))
+    get_db().execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('invite_required', ?)", ("1" if on else "0",))
+    return jsonify(invite_required=on)
 
 
 @bp.post("/admin/invite")

@@ -138,9 +138,14 @@ async function route() {
 
 // ---------------------------------------------------------------- авторизация
 async function renderAuth(mode = 'login') {
-  let inviteRequired = true;
+  let inviteRequired = false;
+  let firstUser = false;
   if (mode === 'register') {
-    try { inviteRequired = (await api.get('/api/auth/signup-info')).invite_required; } catch { /* покажем поле кода */ }
+    try {
+      const info = await api.get('/api/auth/signup-info');
+      inviteRequired = info.invite_required;
+      firstUser = info.first;
+    } catch { /* без подсказок */ }
   }
   if (typeof cleanup === 'function') { try { cleanup(); } catch { /* */ } cleanup = null; }
   $('#root').innerHTML = `
@@ -157,7 +162,7 @@ async function renderAuth(mode = 'login') {
           <div><span>📈</span>Аналитика прогресса и слабых мест</div>
         </div>
       </div>
-      <p style="opacity:.7;font-size:13px;position:relative;z-index:1">Вход только для приглашённых. Результаты у каждого свои.</p>
+      <p style="opacity:.7;font-size:13px;position:relative;z-index:1">Результаты, ошибки и заметки у каждого свои.</p>
     </section>
     <section class="auth-form">
       <div class="box">
@@ -168,7 +173,7 @@ async function renderAuth(mode = 'login') {
           <div class="field"><label for="email">E-mail</label><input class="input" id="email" type="email" autocomplete="email" required placeholder="you@example.com"></div>
           <div class="field"><label for="password">Пароль</label><input class="input" id="password" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required minlength="6" placeholder="${mode === 'login' ? '••••••' : 'Не менее 6 символов'}"></div>
           ${mode === 'register' && inviteRequired ? '<div class="field"><label for="invite">Код приглашения</label><input class="input" id="invite" autocomplete="off" required maxlength="20" placeholder="Например: K7QM-4XPA" style="text-transform:uppercase;letter-spacing:.08em"><span class="small muted">Код выдаёт администратор сайта</span></div>' : ''}
-          ${mode === 'register' && !inviteRequired ? '<p class="small muted">Вы первый пользователь — станете администратором: будете загружать тесты и приглашать учеников.</p>' : ''}
+          ${mode === 'register' && firstUser ? '<p class="small muted">Вы первый пользователь — станете администратором: будете загружать тесты и приглашать учеников.</p>' : ''}
           <div class="form-error hidden" id="authErr"></div>
           <button class="btn primary lg block" type="submit">${mode === 'login' ? 'Войти' : 'Зарегистрироваться'}</button>
         </form>
